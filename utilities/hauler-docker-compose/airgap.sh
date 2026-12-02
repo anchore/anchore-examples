@@ -45,11 +45,13 @@
 # REDIS_VERSION (press Enter to accept the default shown). In a
 # non-interactive shell (CI/automation) the prompt is skipped. Defaults can
 # be set via environment variables BEFORE invoking the script, e.g.:
-#   ANCHORE_VERSION=v6.1.0 ./airgap.sh --prep
+#   ANCHORE_VERSION=v6.3.2 ./airgap.sh --prep
 # enterprise-ui sometimes ships on its own version line (e.g. enterprise
-# v6.0.0 next to enterprise-ui v6.0.1) — override it independently with
-# ANCHORE_UI_VERSION; it defaults to ANCHORE_VERSION if left unset:
-#   ANCHORE_VERSION=v6.0.0 ANCHORE_UI_VERSION=v6.0.1 ./airgap.sh --prep
+# v6.3.2 next to enterprise-ui v6.3.1) — set it independently with
+# ANCHORE_UI_VERSION:
+#   ANCHORE_VERSION=v6.3.2 ANCHORE_UI_VERSION=v6.3.1 ./airgap.sh --prep
+# --prep compares these against the tags in the current upstream compose file
+# on docs.anchore.com and warns if a newer release is available.
 # Whatever you use for --prep, use IDENTICALLY for --deploy — bundle/store
 # filenames and .env are derived from these values, so a mismatch means
 # --deploy will look for (or write) the wrong version.
@@ -59,8 +61,11 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 # Top-level variables — override via environment before invoking the script
 # ---------------------------------------------------------------------------
-ANCHORE_VERSION="${ANCHORE_VERSION:-v6.0.0}"
-ANCHORE_UI_VERSION="${ANCHORE_UI_VERSION:-${ANCHORE_VERSION}}"
+# Defaults match the upstream Anchore Enterprise docker-compose.yaml for the
+# release this example was last updated against. enterprise and enterprise-ui
+# are versioned independently — check the upstream compose file for the pair.
+ANCHORE_VERSION="${ANCHORE_VERSION:-v6.3.2}"
+ANCHORE_UI_VERSION="${ANCHORE_UI_VERSION:-v6.3.1}"
 REDIS_VERSION="${REDIS_VERSION:-7.4.6}"
 BUNDLE_NAME="anchore-enterprise-${ANCHORE_VERSION}-deploy-bundle.tar.gz"
 STORE_EXPORT="anchore-enterprise-${ANCHORE_VERSION}-images.tar.zst"
@@ -112,9 +117,9 @@ Run --prep on the low side (internet access required).
 Run --deploy on the high/airgap side (no internet needed after bundle transfer).
 
 NOTE: In an interactive terminal you are prompted to confirm image versions.
-Defaults come from env vars, e.g. ANCHORE_VERSION=v6.1.0 $0 --prep.
-enterprise-ui can be pinned separately with ANCHORE_UI_VERSION (defaults to
-ANCHORE_VERSION), e.g. ANCHORE_VERSION=v6.0.0 ANCHORE_UI_VERSION=v6.0.1 $0 --prep.
+Defaults (v6.3.2 / ui v6.3.1 / redis 7.4.6) can be overridden with env vars,
+e.g. ANCHORE_VERSION=v6.3.2 ANCHORE_UI_VERSION=v6.3.1 $0 --prep.
+--prep warns if docs.anchore.com lists newer versions than you are bundling.
 Use the SAME values for --deploy as for --prep — bundle/store filenames
 and .env are derived from them.
 
@@ -276,6 +281,37 @@ fetch_if_missing() {
     info "${dest} fetched."
 }
 
+# Compare the versions being bundled with the tags in the current upstream
+# compose file on docs.anchore.com. Informational only — never fails --prep.
+UPSTREAM_COMPOSE_URL="https://docs.anchore.com/current/docs/deployment/docker_compose/docker-compose.yaml"
+
+check_upstream_versions() {
+    local tmp up_ent up_ui up_redis
+    tmp="$(mktemp)"
+    if ! curl -sSfL --max-time 15 "${UPSTREAM_COMPOSE_URL}" -o "${tmp}" 2>/dev/null; then
+        warn "Could not fetch ${UPSTREAM_COMPOSE_URL} to check for newer releases — skipping."
+        rm -f "${tmp}"
+        return 0
+    fi
+    up_ent="$(grep -oE 'anchore/enterprise:[^"[:space:]]+' "${tmp}" | head -1 | cut -d: -f2 || true)"
+    up_ui="$(grep -oE 'anchore/enterprise-ui:[^"[:space:]]+' "${tmp}" | head -1 | cut -d: -f2 || true)"
+    up_redis="$(grep -oE 'library/redis:[^"[:space:]]+' "${tmp}" | head -1 | cut -d: -f2 || true)"
+    rm -f "${tmp}"
+
+    info "Latest upstream compose: enterprise=${up_ent:-?} enterprise-ui=${up_ui:-?} redis=${up_redis:-?}"
+    local mismatch=0
+    [[ -n "${up_ent}"   && "${up_ent}"   != "${ANCHORE_VERSION}" ]]    && mismatch=1
+    [[ -n "${up_ui}"    && "${up_ui}"    != "${ANCHORE_UI_VERSION}" ]] && mismatch=1
+    [[ -n "${up_redis}" && "${up_redis}" != "${REDIS_VERSION}" ]]      && mismatch=1
+    if [[ ${mismatch} -eq 1 ]]; then
+        warn "Bundling enterprise=${ANCHORE_VERSION} enterprise-ui=${ANCHORE_UI_VERSION} redis=${REDIS_VERSION},"
+        warn "which differs from the latest upstream release above. That is fine if intentional;"
+        warn "to bundle the latest, re-run with:"
+        warn "  ANCHORE_VERSION=${up_ent} ANCHORE_UI_VERSION=${up_ui} REDIS_VERSION=${up_redis} $0 --prep"
+        warn "and review the upstream compose file for new settings."
+    fi
+}
+
 # ---------------------------------------------------------------------------
 # --prep mode
 # ---------------------------------------------------------------------------
@@ -288,6 +324,7 @@ do_prep() {
     check_prereqs
 
     confirm_versions
+    check_upstream_versions
     prep "=== Building/pulling version ${ANCHORE_VERSION} ==="
 
     fetch_if_missing \

@@ -24,11 +24,13 @@ Hauler packs container images and files into one portable archive. On the discon
   └─ hauler store save  ──►  bundles/*.tar.gz  ── transfer media ──►  bundles/
 ```
 
-The included `docker-compose.yaml` is the upstream Anchore Enterprise compose file with every `image:` reference parameterized:
+The included `docker-compose.yaml` is the upstream Anchore Enterprise **v6.3.2** compose file (enterprise-ui v6.3.1) with every `image:` reference parameterized:
 
 ```yaml
-image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.0.0}
+image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.3.2}
 ```
+
+Secrets (`ANCHORE_ADMIN_PASSWORD`, `ANCHORE_AUTH_SECRET`, `POSTGRES_PASSWORD`) and `ANCHORE_DATA_SYNC_AUTO_SYNC_ENABLED` are also read from `.env` instead of being hardcoded. The project `name:` is fixed at `anchore-enterprise`; see [Upgrading](#upgrading) for why.
 
 On the high side, `airgap.sh --deploy` writes `REGISTRY=registry.local:5000` into `.env`, so every service pulls from the local Hauler registry instead of Docker Hub. You don't need to rewrite image lines by hand.
 
@@ -50,7 +52,7 @@ On the high side, `airgap.sh --deploy` writes `REGISTRY=registry.local:5000` int
 | `docker.io/library/redis:<REDIS_VERSION>` | `registry.local:5000/library/redis:<REDIS_VERSION>` |
 | `anchore/enterprise-db:<ANCHORE_VERSION>` (built locally) | `registry.local:5000/anchore/enterprise-db:<ANCHORE_VERSION>` |
 
-For v6.0.0, the exported image archive is about 1.4 GB.
+For v6.0.0 the exported image archive was about 1.4 GB. `--prep` prints the actual size for the version you bundle.
 
 ---
 
@@ -90,6 +92,7 @@ docker login docker.io
 `--prep` does the following:
 
 1. Prompts you to confirm image versions (see [Choosing versions](#choosing-versions)).
+   It then compares them with the tags in the current upstream compose file on docs.anchore.com and warns if a newer release is available. This check is informational and never stops the run.
 2. Downloads `docker-compose.yaml` and `Dockerfile.anchore-db` from docs.anchore.com **only if they're missing**. The files in this directory are kept, which matters because the upstream compose file doesn't have the `${REGISTRY}` parameterization this workflow depends on.
 3. Prompts for `ANCHORE_ADMIN_PASSWORD`, `ANCHORE_AUTH_SECRET`, and `POSTGRES_PASSWORD`, then saves them to `.airgap-config` with mode `600`.
 4. Checks Docker Hub authentication with a test pull.
@@ -113,14 +116,14 @@ On the high side, put the bundle in a `bundles/` directory inside an empty worki
 
 ```bash
 mkdir -p ~/anchore-airgap/bundles && cd ~/anchore-airgap
-mv /media/transfer/anchore-enterprise-v6.0.0-deploy-bundle.tar.gz bundles/
+mv /media/transfer/anchore-enterprise-v6.3.2-deploy-bundle.tar.gz bundles/
 sha256sum bundles/*.tar.gz   # compare with the value printed by --prep
 ```
 
 `airgap.sh` is inside the bundle, so extract it once to get the script:
 
 ```bash
-tar -xzf bundles/anchore-enterprise-v6.0.0-deploy-bundle.tar.gz airgap.sh
+tar -xzf bundles/anchore-enterprise-v6.3.2-deploy-bundle.tar.gz airgap.sh
 ```
 
 `.airgap-config` isn't in the bundle, so your secrets don't travel on the transfer media. `--deploy` prompts for them again. To reuse the low-side values, transfer `.airgap-config` separately through a channel approved for secrets.
@@ -186,11 +189,16 @@ The deployment is scan-ready only after `anchorectl system status` reports all f
 
 ### Upgrading
 
-1. On the low side, run `--prep` with the new versions (for example `ANCHORE_VERSION=v6.1.0 ./airgap.sh --prep`). If the upstream compose file changed between releases, compare it with the one here first.
+1. On the low side, run `--prep` with the new versions (for example `ANCHORE_VERSION=v6.3.3 ANCHORE_UI_VERSION=v6.3.2 ./airgap.sh --prep`). `--prep` prints the tags in the current upstream compose file on docs.anchore.com and warns if they differ from what you're bundling. If upstream added new settings between releases, merge them into `docker-compose.yaml` first.
 2. Transfer the new bundle.
 3. On the high side, run `./airgap.sh --stop` (without `--volumes`), then `./airgap.sh --deploy` with the same version values.
 
-Follow the [Anchore Enterprise upgrade notes](https://docs.anchore.com/current/docs/deployment/upgrade/) for the target release. Back up the `anchore-enterprise-db` volume before upgrading.
+Follow the [Anchore Enterprise Docker Compose upgrade notes](https://docs.anchore.com/current/docs/upgrade/minor_versions/docker_compose/) for the target release. Back up the database volume before upgrading.
+
+> [!NOTE]
+> **Keep the project name.** Docker Compose names the database volume `<project name>_anchore-enterprise-db`. The upstream compose file changes `name:` every release (for example `anchore-6032`), which would point an upgraded stack at a new, empty database. This example pins `name: "anchore-enterprise"`, so the volume is always `anchore-enterprise_anchore-enterprise-db`. If you merge in a newer upstream file, keep that line.
+>
+> If you're moving an existing deployment that used an upstream project name onto this example, set `name:` to your old value (check with `docker volume ls | grep anchore-enterprise-db`) so it keeps using the same database.
 
 ---
 
@@ -200,16 +208,18 @@ Version defaults can be set with environment variables. In an interactive termin
 
 | Variable | Default | Used for |
 |---|---|---|
-| `ANCHORE_VERSION` | `v6.0.0` | `anchore/enterprise`, `anchore/enterprise-db`, and bundle filenames |
-| `ANCHORE_UI_VERSION` | same as `ANCHORE_VERSION` | `anchore/enterprise-ui` (sometimes released on its own patch line) |
+| `ANCHORE_VERSION` | `v6.3.2` | `anchore/enterprise`, `anchore/enterprise-db`, and bundle filenames |
+| `ANCHORE_UI_VERSION` | `v6.3.1` | `anchore/enterprise-ui` (released on its own patch line, so check the upstream compose file for the matching tag) |
 | `REDIS_VERSION` | `7.4.6` | `library/redis` |
 | `REGISTRY_HOST` | `registry.local` | Hostname compose uses to reach the Hauler registry |
 | `REGISTRY_PORT` | `5000` | Hauler registry port |
 
 ```bash
-ANCHORE_VERSION=v6.0.0 ANCHORE_UI_VERSION=v6.0.1 ./airgap.sh --prep
-ANCHORE_VERSION=v6.0.0 ANCHORE_UI_VERSION=v6.0.1 ./airgap.sh --deploy
+ANCHORE_VERSION=v6.3.2 ANCHORE_UI_VERSION=v6.3.1 ./airgap.sh --prep
+ANCHORE_VERSION=v6.3.2 ANCHORE_UI_VERSION=v6.3.1 ./airgap.sh --deploy
 ```
+
+To find the latest release, check the `image:` tags in the [upstream compose file](https://docs.anchore.com/current/docs/deployment/docker_compose/docker-compose.yaml). `--prep` does this for you and prints a ready-to-run command if you're behind.
 
 **Use the same values for `--prep` and `--deploy`.** Bundle filenames and `.env` are derived from them. In non-interactive shells (CI), the prompts are skipped and the environment values are used as-is.
 
@@ -226,7 +236,7 @@ ANCHORE_VERSION=v6.0.0 ANCHORE_UI_VERSION=v6.0.1 ./airgap.sh --deploy
 **Using an existing internal registry.** If you already run Harbor, Artifactory, Nexus, or similar on the high side, you can skip `serve` and push the store into that registry:
 
 ```bash
-hauler store load --filename bundles/anchore-enterprise-v6.0.0-images.tar.zst --store ./hauler-store
+hauler store load --filename bundles/anchore-enterprise-v6.3.2-images.tar.zst --store ./hauler-store
 hauler login registry.example.internal -u <user> --password-stdin < /path/to/password-file
 hauler store copy registry://registry.example.internal/anchore-mirror --store ./hauler-store
 ```
@@ -234,6 +244,8 @@ hauler store copy registry://registry.example.internal/anchore-mirror --store ./
 Then set `REGISTRY=registry.example.internal/anchore-mirror` in `.env` and run `docker compose up -d`. The compose file needs no other changes.
 
 **Customizing the compose file.** Edit `docker-compose.yaml` on the low side before running `--prep`, for example to mount a `config-enterprise.yaml`, change ports, or turn on metrics. Keep the `${REGISTRY:-docker.io}/...` prefix on every `image:` line. If you add a service that uses another image, add a matching `hauler store add image` line to `do_prep` in `airgap.sh`.
+
+**At-rest database encryption (6.3+).** The compose file includes upstream's commented-out `ANCHORE_DB_ENCRYPTION_KEY_CURRENT` lines. Encryption stays off unless you set a key. To turn it on, uncomment that line on **every** Anchore service and set the same key on each one, for example `ANCHORE_DB_ENCRYPTION_KEY_CURRENT=${ANCHORE_DB_ENCRYPTION_KEY_CURRENT}` with the value in `.env`. **Back the key up in a secrets manager.** If you lose it, the encrypted data can't be recovered, and backups won't help. See the [database configuration docs](https://docs.anchore.com/current/docs/configuration/storage/database/).
 
 **Pulling files out of the store.** `license.yaml` and `docker-compose.yaml` are also stored inside the Hauler archive, so you can recover them from the `.tar.zst` alone:
 

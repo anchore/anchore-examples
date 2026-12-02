@@ -7,16 +7,22 @@
 # ---------------------------------------------------------------------------
 # All-in-one docker compose deployment of a full anchore-enterprise service system
 ---
-name: "anchore-6000"
+# Fixed project name so the database volume ("anchore-enterprise_anchore-enterprise-db")
+# stays the same across upgrades. Upstream changes this field every release.
+name: "anchore-enterprise"
 volumes:
+  # Docker Compose stores the database in a volume named "<project name>_anchore-enterprise-db", where the project name
+  # is the "name" field at the top of this file. That field changes with each release. When you upgrade, keep the "name"
+  # value and this volume key from your existing file so the deployment keeps using the same database. See
+  # https://docs.anchore.com/current/docs/upgrade/minor_versions/docker_compose/
   anchore-enterprise-db:
-    # Set this to 'true' to use an external volume. In which case, it must be created manually with "docker volume create anchore-db-volume"
+    # Set this to true to use a volume you create yourself with "docker volume create anchore-enterprise-db".
     external: false
 
 services:
   # The primary API endpoint service
   api:
-    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.0.0}
+    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.3.2}
     depends_on:
       anchore-db:
         condition: service_healthy
@@ -39,12 +45,16 @@ services:
       - ANCHORE_DB_PASSWORD=${POSTGRES_PASSWORD}
       - ANCHORE_ENDPOINT_HOSTNAME=api
       - ANCHORE_DB_HOST=anchore-db
+      # At-rest encryption is off unless a key is set. Use the SAME key on every service.
+      # MISSION CRITICAL: back this key up in a secrets manager outside this file. If it is
+      # lost, every encrypted value is permanently unrecoverable - backups will not help.
+      #- ANCHORE_DB_ENCRYPTION_KEY_CURRENT=<your_generated_key_here>
       - ANCHORE_ENABLE_METRICS=false
 
     command: ["anchore-enterprise-manager", "service", "start", "apiext"]
   # Catalog is the primary persistence and state manager of the system
   catalog:
-    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.0.0}
+    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.3.2}
     depends_on:
       anchore-db:
         condition: service_healthy
@@ -67,10 +77,14 @@ services:
       - ANCHORE_DB_PASSWORD=${POSTGRES_PASSWORD}
       - ANCHORE_ENDPOINT_HOSTNAME=catalog
       - ANCHORE_DB_HOST=anchore-db
+      # At-rest encryption is off unless a key is set. Use the SAME key on every service.
+      # MISSION CRITICAL: back this key up in a secrets manager outside this file. If it is
+      # lost, every encrypted value is permanently unrecoverable - backups will not help.
+      #- ANCHORE_DB_ENCRYPTION_KEY_CURRENT=<your_generated_key_here>
       - ANCHORE_ENABLE_METRICS=false
     command: ["anchore-enterprise-manager", "service", "start", "catalog"]
   component-catalog:
-    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.0.0}
+    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.3.2}
     depends_on:
       anchore-db:
         condition: service_healthy
@@ -95,6 +109,10 @@ services:
       - ANCHORE_DB_PASSWORD=${POSTGRES_PASSWORD}
       - ANCHORE_ENDPOINT_HOSTNAME=component-catalog
       - ANCHORE_DB_HOST=anchore-db
+      # At-rest encryption is off unless a key is set. Use the SAME key on every service.
+      # MISSION CRITICAL: back this key up in a secrets manager outside this file. If it is
+      # lost, every encrypted value is permanently unrecoverable - backups will not help.
+      #- ANCHORE_DB_ENCRYPTION_KEY_CURRENT=<your_generated_key_here>
       - ANCHORE_ENABLE_METRICS=false
     healthcheck:
       test:
@@ -109,7 +127,7 @@ services:
         "component_catalog"
       ]
   queue:
-    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.0.0}
+    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.3.2}
     depends_on:
       anchore-db:
         condition: service_healthy
@@ -130,10 +148,14 @@ services:
       - ANCHORE_DB_PASSWORD=${POSTGRES_PASSWORD}
       - ANCHORE_ENDPOINT_HOSTNAME=queue
       - ANCHORE_DB_HOST=anchore-db
+      # At-rest encryption is off unless a key is set. Use the SAME key on every service.
+      # MISSION CRITICAL: back this key up in a secrets manager outside this file. If it is
+      # lost, every encrypted value is permanently unrecoverable - backups will not help.
+      #- ANCHORE_DB_ENCRYPTION_KEY_CURRENT=<your_generated_key_here>
       - ANCHORE_ENABLE_METRICS=false
     command: ["anchore-enterprise-manager", "service", "start", "simplequeue"]
   policy-engine:
-    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.0.0}
+    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.3.2}
     depends_on:
       anchore-db:
         condition: service_healthy
@@ -158,11 +180,15 @@ services:
       - ANCHORE_DB_PASSWORD=${POSTGRES_PASSWORD}
       - ANCHORE_ENDPOINT_HOSTNAME=policy-engine
       - ANCHORE_DB_HOST=anchore-db
+      # At-rest encryption is off unless a key is set. Use the SAME key on every service.
+      # MISSION CRITICAL: back this key up in a secrets manager outside this file. If it is
+      # lost, every encrypted value is permanently unrecoverable - backups will not help.
+      #- ANCHORE_DB_ENCRYPTION_KEY_CURRENT=<your_generated_key_here>
       - ANCHORE_ENABLE_METRICS=false
       - ANCHORE_POLICY_ENGINE_ENABLE_PACKAGE_DB_LOAD=false
     command: ["anchore-enterprise-manager", "service", "start", "policy_engine"]
   analyzer:
-    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.0.0}
+    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.3.2}
     depends_on:
       anchore-db:
         condition: service_healthy
@@ -182,6 +208,10 @@ services:
       - ANCHORE_DB_PASSWORD=${POSTGRES_PASSWORD}
       - ANCHORE_ENDPOINT_HOSTNAME=analyzer
       - ANCHORE_DB_HOST=anchore-db
+      # At-rest encryption is off unless a key is set. Use the SAME key on every service.
+      # MISSION CRITICAL: back this key up in a secrets manager outside this file. If it is
+      # lost, every encrypted value is permanently unrecoverable - backups will not help.
+      #- ANCHORE_DB_ENCRYPTION_KEY_CURRENT=<your_generated_key_here>
       - ANCHORE_ENABLE_METRICS=false
     volumes:
       - ./license.yaml:/license.yaml:ro,z
@@ -191,13 +221,13 @@ services:
       #- ./analyzer_config.yaml:/anchore_service/analyzer_config.yaml:z
     command: ["anchore-enterprise-manager", "service", "start", "analyzer"]
   anchore-db:
-    image: ${REGISTRY:-docker.io}/anchore/enterprise-db:${ANCHORE_VERSION:-v6.0.0}
+    image: ${REGISTRY:-docker.io}/anchore/enterprise-db:${ANCHORE_VERSION:-v6.3.2}
     build:
       context: .
       dockerfile: Dockerfile.anchore-db
     shm_size: 1g
     volumes:
-      - anchore-enterprise-db:/var/lib/postgresql/data
+      - anchore-enterprise-db:/var/lib/postgresql/data:Z
     environment:
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
     expose:
@@ -208,13 +238,16 @@ services:
         max-size: 100m
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
-      interval: 5s
+      interval: 15s
       timeout: 5s
       retries: 30
       start_period: 10s
-    command: postgres -c shared_preload_libraries=pg_stat_statements,pg_cron -c pg_stat_statements.track=all -c max_connections=10000 -c shared_buffers=128MB -c cron.use_background_workers=on
+    # cron.log_run=off and cron.log_statement=off stop pg_cron from recording every maintenance-job run in the
+    # cron.job_run_details table, which is never pruned, and from writing each job's SQL to this container's log.
+    # Failed runs are still logged. See https://docs.anchore.com/current/docs/configuration/storage/database/#limit-pg_cron-logging
+    command: postgres -c shared_preload_libraries=pg_stat_statements,pg_cron -c pg_stat_statements.track=all -c max_connections=2000 -c shared_buffers=128MB -c cron.use_background_workers=on -c work_mem=8MB -c cron.log_run=off -c cron.log_statement=off
   db-preflight:
-    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.0.0}
+    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.3.2}
     restart: "no"
     depends_on:
       anchore-db:
@@ -230,10 +263,14 @@ services:
       - ANCHORE_DB_PASSWORD=${POSTGRES_PASSWORD}
       - ANCHORE_ENDPOINT_HOSTNAME=db-preflight
       - ANCHORE_DB_HOST=anchore-db
+      # At-rest encryption is off unless a key is set. Use the SAME key on every service.
+      # MISSION CRITICAL: back this key up in a secrets manager outside this file. If it is
+      # lost, every encrypted value is permanently unrecoverable - backups will not help.
+      #- ANCHORE_DB_ENCRYPTION_KEY_CURRENT=<your_generated_key_here>
       - ANCHORE_ENABLE_METRICS=false
     command: ["ng-enterprise", "db", "preflight"]
   reports:
-    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.0.0}
+    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.3.2}
     volumes:
       - ./license.yaml:/license.yaml:ro,z
       #- ./config-enterprise.yaml:/config/config.yaml:z
@@ -256,10 +293,14 @@ services:
       - ANCHORE_DB_PASSWORD=${POSTGRES_PASSWORD}
       - ANCHORE_ENDPOINT_HOSTNAME=reports
       - ANCHORE_DB_HOST=anchore-db
+      # At-rest encryption is off unless a key is set. Use the SAME key on every service.
+      # MISSION CRITICAL: back this key up in a secrets manager outside this file. If it is
+      # lost, every encrypted value is permanently unrecoverable - backups will not help.
+      #- ANCHORE_DB_ENCRYPTION_KEY_CURRENT=<your_generated_key_here>
       - ANCHORE_ENABLE_METRICS=false
     command: ["anchore-enterprise-manager", "service", "start", "reports"]
   reports_worker:
-    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.0.0}
+    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.3.2}
     volumes:
       - ./license.yaml:/license.yaml:ro,z
       #- ./config-enterprise.yaml:/config/config.yaml:z
@@ -282,11 +323,15 @@ services:
       - ANCHORE_DB_PASSWORD=${POSTGRES_PASSWORD}
       - ANCHORE_ENDPOINT_HOSTNAME=reports_worker
       - ANCHORE_DB_HOST=anchore-db
+      # At-rest encryption is off unless a key is set. Use the SAME key on every service.
+      # MISSION CRITICAL: back this key up in a secrets manager outside this file. If it is
+      # lost, every encrypted value is permanently unrecoverable - backups will not help.
+      #- ANCHORE_DB_ENCRYPTION_KEY_CURRENT=<your_generated_key_here>
       - ANCHORE_ENABLE_METRICS=false
     command:
       ["anchore-enterprise-manager", "service", "start", "reports_worker"]
   notifications:
-    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.0.0}
+    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.3.2}
     volumes:
       - ./license.yaml:/license.yaml:ro,z
       #- ./config-enterprise.yaml:/config/config.yaml:z
@@ -309,11 +354,15 @@ services:
       - ANCHORE_DB_PASSWORD=${POSTGRES_PASSWORD}
       - ANCHORE_ENDPOINT_HOSTNAME=notifications
       - ANCHORE_DB_HOST=anchore-db
+      # At-rest encryption is off unless a key is set. Use the SAME key on every service.
+      # MISSION CRITICAL: back this key up in a secrets manager outside this file. If it is
+      # lost, every encrypted value is permanently unrecoverable - backups will not help.
+      #- ANCHORE_DB_ENCRYPTION_KEY_CURRENT=<your_generated_key_here>
       - ANCHORE_ENABLE_METRICS=false
       - ANCHORE_ENTERPRISE_UI_URL=http://localhost:3000
     command: ["anchore-enterprise-manager", "service", "start", "notifications"]
   data-syncer:
-    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.0.0}
+    image: ${REGISTRY:-docker.io}/anchore/enterprise:${ANCHORE_VERSION:-v6.3.2}
     volumes:
       - ./license.yaml:/license.yaml:ro,z
       #- ./config-enterprise.yaml:/config/config.yaml:z
@@ -336,7 +385,12 @@ services:
       - ANCHORE_DB_PASSWORD=${POSTGRES_PASSWORD}
       - ANCHORE_ENDPOINT_HOSTNAME=data-syncer
       - ANCHORE_DB_HOST=anchore-db
+      # At-rest encryption is off unless a key is set. Use the SAME key on every service.
+      # MISSION CRITICAL: back this key up in a secrets manager outside this file. If it is
+      # lost, every encrypted value is permanently unrecoverable - backups will not help.
+      #- ANCHORE_DB_ENCRYPTION_KEY_CURRENT=<your_generated_key_here>
       - ANCHORE_ENABLE_METRICS=false
+      # Set this to false for airgapped mode deployments where the data syncer should not attempt to reach out to Anchore's public data sync service. In this case, the data syncer will only serve data from the local database.
       - ANCHORE_DATA_SYNC_AUTO_SYNC_ENABLED=${ANCHORE_DATA_SYNC_AUTO_SYNC_ENABLED:-true}
     command:
       ["anchore-enterprise-manager", "service", "start", "data_syncer"]
@@ -351,7 +405,7 @@ services:
     healthcheck:
       test: ["CMD-SHELL", "redis-cli PING"]
   ui:
-    image: ${REGISTRY:-docker.io}/anchore/enterprise-ui:${ANCHORE_UI_VERSION:-v6.0.0}
+    image: ${REGISTRY:-docker.io}/anchore/enterprise-ui:${ANCHORE_UI_VERSION:-v6.3.1}
     volumes:
       - ./license.yaml:/license.yaml:ro,z
       #- ./config-ui.yaml:/config/config-ui.yaml:z
