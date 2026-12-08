@@ -5,14 +5,14 @@
 # THIS SCRIPT IS UNMAINTAINED AND PROVIDED "AS IS", WITHOUT WARRANTIES OR
 # CONDITIONS OF ANY KIND. USE AT YOUR OWN RISK.
 # ---------------------------------------------------------------------------
-# Finds running containers and analyzes their images on the host.
+# Finds running containers, analyzes their images on the host and adds each
+# one as a 'container' asset on the host's App Version.
 # Rootful Docker and Podman run as root; each user in anchore_podman_users
 # gets their own pass for rootless Podman.
 
 - name: Reset per-host results
   ansible.builtin.set_fact:
     anchore_analyzed_images: []
-    anchore_policy_failures: []
 
 - name: Analyze Docker containers
   ansible.builtin.include_tasks:

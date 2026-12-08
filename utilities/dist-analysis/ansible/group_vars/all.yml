@@ -27,7 +27,7 @@ anchore_tls_insecure: false
 # ---------------------------------------------------------------------------
 # Filesystem analysis uses the App / Version / Asset commands from anchorectl
 # v6. Match this to your Anchore Enterprise version.
-anchorectl_version: "6.2.0"
+anchorectl_version: "6.3.4"
 
 # push = the controller fetches anchorectl once and copies it to every host
 #        (for hosts that can't reach the download location).
@@ -78,6 +78,25 @@ anchore_work_dir: /tmp/anchore-dist-analysis
 anchore_cleanup: true
 
 # ---------------------------------------------------------------------------
+# Analysis mode
+# ---------------------------------------------------------------------------
+# direct = each host analyzes and uploads straight to Anchore Enterprise.
+# bundle = each host only generates analysis bundles ('anchorectl generate
+#          analysis-bundle'); they are copied back to the controller and
+#          nothing is sent to Anchore. Upload them later with
+#          upload-bundles.yml. Targets never receive the Anchore password.
+# Exactly one mode per run: every host in the play must use the same value.
+anchore_analysis_mode: direct
+# bundle mode: where bundles land on the controller, as
+# <anchore_bundle_dir>/<version label>/<inventory hostname>/.
+anchore_bundle_dir: "{{ playbook_dir }}/bundles"
+# upload-bundles.yml only: the version label (directory under
+# anchore_bundle_dir) to upload. It becomes the App Version name.
+anchore_bundle_run: ""
+# upload-bundles.yml only: the anchorectl (v6) binary on the controller.
+anchorectl_controller_bin: anchorectl
+
+# ---------------------------------------------------------------------------
 # Where results go in Anchore Enterprise
 # ---------------------------------------------------------------------------
 # One App per host, one Version per run: each run adds a dated snapshot.
@@ -96,7 +115,8 @@ anchore_scan_host: true
 # also walks container storage (/var/lib/docker, /var/lib/containers), so
 # list narrower paths if that matters to you (see README).
 anchore_host_scan_paths:
-  - /
+  - /home
+  - /etc
 
 # ---------------------------------------------------------------------------
 # Container analysis
@@ -114,11 +134,9 @@ anchore_podman_users: []
 # Podman through this socket.
 anchore_podman_start_socket: true
 
-# Also attach each running image as a 'container' asset on the host's App
-# Version, so the App gives a full picture of the host.
-anchore_attach_containers_to_app: true
-# Run 'anchorectl image check' (policy evaluation) for each image.
+# Report the App Version's policy status (covers filesystem and container
+# assets) at the end of the run.
 anchore_policy_check: true
-# Fail the host if any image fails policy. Off by default so one bad image
-# doesn't stop the rest of the run.
+# Fail the host if the App Version's policy evaluation is 'fail'. Off by
+# default so one host doesn't stop the rest of the run.
 anchore_fail_on_policy: false

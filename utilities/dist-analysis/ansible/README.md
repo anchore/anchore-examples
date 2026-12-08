@@ -7,6 +7,11 @@ An example Ansible playbook that runs **Anchore Enterprise distributed analysis*
 
 Only the resulting SBOMs are sent back to Anchore Enterprise. Anchore never needs registry access or a connection into the VM.
 
+Two modes are available, set with `anchore_analysis_mode`:
+
+- **`direct`** (default): each host analyzes and uploads straight to Anchore Enterprise.
+- **`bundle`**: each host only *generates* analysis bundles (`anchorectl generate analysis-bundle`). The bundles are copied back to the controller and nothing is sent to Anchore. You upload them later with `upload-bundles.yml`. See [Analyze now, upload later](#analyze-now-upload-later-bundle-mode).
+
 > [!IMPORTANT]
 > This is a reference example, not a production-ready role. Like everything in this repository it is **unmaintained and provided "AS IS"**. Read it, adapt it, and test it in a non-production environment first.
 
@@ -21,13 +26,16 @@ Only the resulting SBOMs are sent back to Anchore Enterprise. Anchore never need
                                    3. app add / app version add ──────────────▶ App = host, Version = run
                                    4. asset add filesystem /  (Syft runs here) ─▶ filesystem asset
                                    5. docker|podman ps → for each image:
-                                        image add --from docker|podman ───────▶ Images
                                         asset add container-image ────────────▶ container asset on App
-                                        image check ◀────────────────────────── policy result
-                                   6. work dir removed
+                                   6. app version policy status get ◀──────────── policy result
+                                   7. work dir removed
 ```
 
-In Anchore Enterprise each host gets an **App** (named after the inventory hostname). Every run adds a **Version** (a UTC timestamp), so you get a history per host. The host filesystem and each running image are **assets** on that Version. Images are also added to the regular **Images** view, where they get vulnerabilities and a policy evaluation.
+That is `direct` mode. In `bundle` mode the connectivity check in step 2 and steps 3 and 6 are skipped. Steps 4 and 5 write analysis bundles instead of uploading, and the bundles are fetched to the controller before step 7.
+
+In Anchore Enterprise each host gets an **App** (named after the inventory hostname). Every run adds a **Version** (a UTC timestamp), so you get a history per host. The host filesystem and each running image are **assets** on that Version. Vulnerabilities and the policy evaluation are reported for the Version as a whole.
+
+> Locally generated SBOMs (distributed analysis) go to **Applications** in current Anchore Enterprise releases. `anchorectl image add --from docker|podman` is therefore **not** used. Running images are added with `anchorectl app version asset add container-image --from docker|podman`.
 
 ## Prerequisites
 
@@ -37,7 +45,8 @@ In Anchore Enterprise each host gets an **App** (named after the inventory hostn
 | Targets | Linux (amd64 or arm64), SSH access, `sudo` for the Ansible user, Python for Ansible |
 | Targets (containers) | Docker and/or Podman CLI. For Podman, the API socket (see [Podman notes](#podman-notes)) |
 | Anchore Enterprise | A version that supports **Applications** and anchorectl **v6** (`anchorectl app version asset add filesystem`) |
-| Network | Targets → Anchore Enterprise API. With `pull`, also targets → the download location |
+| Network | `direct` mode: targets → Anchore Enterprise API. `bundle` mode: only the controller → Anchore, when you upload. With `pull`, also targets → the download location |
+| Controller (`bundle` mode upload) | anchorectl v6 on the controller (`anchorectl_controller_bin`) |
 
 > The CI/CD examples elsewhere in this repo pin anchorectl **v5.27.1**. This example needs **v6** because host-filesystem analysis uses the App / Version / Asset commands. Set `anchorectl_version` to match your Anchore Enterprise release, or download from your Enterprise server so the versions always match (see below).
 
@@ -46,12 +55,14 @@ In Anchore Enterprise each host gets an **App** (named after the inventory hostn
 | File | Purpose |
 |---|---|
 | `distributed-analysis.yml` | The playbook |
+| `upload-bundles.yml` | `bundle` mode: uploads collected bundles from the controller |
 | `inventory.yml` | Example inventory (Docker hosts, Podman hosts, hosts without containers, `localhost`) |
 | `group_vars/all.yml` | Every setting, with comments |
 | `tasks/install-anchorectl.yml` | Push or pull install of anchorectl |
 | `tasks/app-version.yml` | Creates the host's App (if missing) and this run's Version |
 | `tasks/scan-host.yml` | Filesystem analysis |
 | `tasks/scan-containers.yml`, `tasks/scan-runtime.yml` | Container discovery and image analysis per runtime / user |
+| `tasks/collect-bundles.yml` | `bundle` mode: writes `manifest.json` and fetches the bundles to the controller |
 | `templates/anchorectl.yaml.j2` | anchorectl config written on each host (no password inside) |
 
 ## Quick start
@@ -93,6 +104,10 @@ ansible-playbook distributed-analysis.yml \
 
 # Try it on the controller itself
 ansible-playbook distributed-analysis.yml -l local -K
+
+# Analyze now, upload later (bundle mode)
+ansible-playbook distributed-analysis.yml -e anchore_analysis_mode=bundle -e anchore_app_version=nightly-01
+ansible-playbook upload-bundles.yml -e anchore_bundle_run=nightly-01
 ```
 
 ## Installing anchorectl: push or pull
@@ -133,6 +148,39 @@ anchorectl_checksum: "sha256:..."                 # optional
 
 `anchorectl_arch` is worked out per host (`amd64` / `arm64`), so mixed-architecture fleets work with both methods.
 
+## Analyze now, upload later (bundle mode)
+
+Some environments don't want SBOMs uploaded the moment a host is analyzed. Examples include a review step, a change window, or hosts that can't reach Anchore at all. Set `anchore_analysis_mode: bundle` (in `group_vars/all.yml`, the inventory, or with `-e`) and the run splits in two:
+
+1. **`distributed-analysis.yml`**: each host runs `anchorectl generate analysis-bundle filesystem <path>` for every scan path, and `anchorectl generate analysis-bundle image <image> --from docker|podman` for every running image. Nothing is sent to Anchore Enterprise. The connectivity check, App/Version creation and policy check are skipped, and the **Anchore password never reaches the targets**. The bundles are copied back to the controller:
+
+   ```
+   bundles/                       # anchore_bundle_dir
+   └── <version label>/           # anchore_run_version, e.g. 20261201T120000Z
+       └── <inventory hostname>/
+           ├── manifest.json
+           ├── web01__etc-<hash>.tar
+           └── docker_root_nginx_1.27-<hash>.tar
+   ```
+
+2. **`upload-bundles.yml`**: whenever you're ready, upload one run from the controller:
+
+   ```bash
+   ansible-playbook upload-bundles.yml -e anchore_bundle_run=20261201T120000Z
+   ```
+
+   For each inventory host with bundles under that label, it creates the App and a Version named after the label, then uploads every bundle with `anchorectl app version asset add analysis-bundle ... --wait`. Asset names, types and annotations match what `direct` mode would have produced. It then reports the policy status. Hosts without bundles for that label are skipped. The run fails if no host has any.
+
+Notes:
+
+- **One mode per run.** `anchore_analysis_mode` must be `direct` or `bundle`, and the same for every host in the play. Anything else, including a mix across hosts, stops the run before any work is done. To use both modes, run the playbook twice with `-l`.
+- `manifest.json` lists each bundle as `{"source", "file", "host_path", "asset", "type", "annotations"}`. File names are the asset name with unsafe characters replaced, plus a short hash of the asset name so two assets can never share a file. If you move bundles somewhere else (e.g. across an air gap), keep the directory layout and point `anchore_bundle_dir` at it.
+- For images, an analysis bundle holds a full local analysis (SBOM, secrets, content search, file contents, manifests). For filesystems it holds the SBOM.
+- Bundles are copied back without `sudo`. The bundle directory on the host is handed to the SSH login user first, because a `become` fetch holds the whole file in memory. Bundles can be large.
+- Re-using a run label overwrites that host's bundles and replaces its `manifest.json`, so a later upload only sees the latest run. Old bundle files with different names stay where they are. Prefer a fresh label per run.
+- Bundles are never deleted by either playbook. Remove them yourself once they're uploaded. `bundles/` is in `.gitignore`.
+- Give the run a recognizable label with `-e anchore_app_version=...` so it's easy to pass to the upload. The summary at the end of the bundle run prints the exact upload command.
+
 ## Credentials
 
 By default `anchore_url`, `anchore_username`, `anchore_password` and `anchore_account` are read from the `ANCHORECTL_*` environment variables **on the controller**. On each host:
@@ -160,7 +208,7 @@ All in `group_vars/all.yml`. Override them per host or group in the inventory, o
 |---|---|---|
 | `anchore_url` / `anchore_username` / `anchore_password` / `anchore_account` | `ANCHORECTL_*` env on the controller | Anchore Enterprise connection |
 | `anchore_tls_insecure` | `false` | Skip TLS verification (lab only) |
-| `anchorectl_version` | `6.2.0` | Version used in the default download URL |
+| `anchorectl_version` | `6.3.4` | Version used in the default download URL |
 | `anchorectl_install_method` | `push` | `push` or `pull` |
 | `anchorectl_download_url` | public release URL | Where to download anchorectl |
 | `anchorectl_download_is_archive` | `true` | URL serves a `.tar.gz` (`true`) or the bare binary (`false`) |
@@ -169,20 +217,23 @@ All in `group_vars/all.yml`. Override them per host or group in the inventory, o
 | `anchorectl_download_validate_certs` | `true` | TLS verification for the download |
 | `anchorectl_local_path` | `""` | push: use this file on the controller instead of downloading |
 | `anchorectl_controller_cache_dir` | `<playbook dir>/.cache` | push: download cache |
+| `anchore_analysis_mode` | `direct` | `direct` (analyze and upload) or `bundle` (generate bundles, fetch to the controller, upload later). Must be the same on every host in a run |
+| `anchore_bundle_dir` | `<playbook dir>/bundles` | `bundle` mode: where bundles land on the controller, as `<dir>/<version label>/<host>/` |
+| `anchore_bundle_run` | `""` | `upload-bundles.yml`: the version label to upload (required there) |
+| `anchorectl_controller_bin` | `anchorectl` | `upload-bundles.yml`: anchorectl v6 on the controller |
 | `anchore_work_dir` | `/tmp/anchore-dist-analysis` | Where anchorectl runs on the host |
 | `anchore_cleanup` | `true` | Remove the work dir at the end |
 | `anchore_app_name` | inventory hostname | App per host |
 | `anchore_app_version` | UTC timestamp | Version label, evaluated once per run |
 | `anchore_app_contact_name` / `anchore_app_description` | | Used when the App is created |
 | `anchore_scan_host` | `true` | Analyze the host filesystem |
-| `anchore_host_scan_paths` | `['/']` | Each path becomes a `filesystem` asset |
+| `anchore_host_scan_paths` | `['/home', '/etc']` | Each path becomes a `filesystem` asset |
 | `anchore_scan_containers` | `true` | Analyze running containers |
 | `anchore_container_runtimes` | `[docker, podman]` | Runtimes to look at. Missing CLIs are skipped |
 | `anchore_podman_users` | `[]` | Users whose rootless Podman containers are also scanned |
 | `anchore_podman_start_socket` | `true` | Start the rootful `podman.socket` if needed |
-| `anchore_attach_containers_to_app` | `true` | Also add each image as a `container` asset on the App Version |
-| `anchore_policy_check` | `true` | Run `anchorectl image check` per image |
-| `anchore_fail_on_policy` | `false` | Fail the host if any image fails policy |
+| `anchore_policy_check` | `true` | Report the App Version's policy status (`anchorectl app version policy status get`) |
+| `anchore_fail_on_policy` | `false` | Fail the host if the App Version's policy evaluation is `fail` |
 
 ## Caveats and notes
 
@@ -210,8 +261,8 @@ Each path becomes its own asset. The OS package database and `/etc/os-release` m
 
 - Only **running** containers are looked at (`docker ps` / `podman ps`). Images that are present but not running are ignored.
 - A container whose image tag was removed shows only an image ID. It has no name to record it under, so it is skipped and reported.
-- Images are added with `--no-auto-subscribe`, because a locally built image may not exist in any registry.
-- With `anchore_attach_containers_to_app: true` each image is analyzed twice (once for the Images view, once as an App asset). Turn it off if that time matters to you.
+- Each image becomes an asset named `<runtime>:<user>:<image>`, so the same image under Docker and Podman, or under two rootless users, shows up separately.
+- Locally built images that aren't in any registry work, because the image is read from the runtime.
 
 ### Other
 

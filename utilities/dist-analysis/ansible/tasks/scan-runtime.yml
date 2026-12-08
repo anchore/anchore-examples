@@ -88,24 +88,11 @@
           - "Skipped (no tag): {{ anchore_untagged }}"
 
     # Local analysis: anchorectl reads the image from the runtime, builds the
-    # SBOM on this host and uploads it. Anchore never pulls from a registry.
-    # --no-auto-subscribe: the image may not exist in any registry.
+    # SBOM on this host and uploads it as a 'container' asset on the host's
+    # App Version. Anchore never pulls from a registry.
+    # (Locally generated SBOMs go to Applications; 'anchorectl image add
+    # --from docker|podman' is not used.)
     - name: "Analyze images | {{ anchore_label }}"
-      ansible.builtin.command: >-
-        {{ anchorectl_cmd }} image add {{ item | quote }}
-        --from {{ anchore_runtime }}
-        --no-auto-subscribe
-        --annotation {{ ('host=' ~ inventory_hostname) | quote }}
-        --annotation {{ ('runtime=' ~ anchore_runtime) | quote }}
-        --annotation {{ ('runtime_user=' ~ anchore_runtime_user) | quote }}
-        --wait
-      environment: "{{ anchorectl_env | combine(anchore_runtime_env) }}"
-      loop: "{{ anchore_images }}"
-      changed_when: true
-
-    # Runs a second local analysis per image so it also appears in the host's
-    # App. Turn off with anchore_attach_containers_to_app: false.
-    - name: "Attach images to the App Version | {{ anchore_label }}"
       ansible.builtin.command: >-
         {{ anchorectl_cmd }} app version asset add container-image {{ item | quote }}
         --from {{ anchore_runtime }}
@@ -116,32 +103,62 @@
         --wait
       environment: "{{ anchorectl_env | combine(anchore_runtime_env) }}"
       loop: "{{ anchore_images }}"
-      when: anchore_attach_containers_to_app | bool
+      when: anchore_analysis_mode == 'direct'
       changed_when: true
 
-    # Exit code 1 means the policy evaluation failed (or anchorectl errored).
-    - name: "Policy check | {{ anchore_label }}"
-      ansible.builtin.command: "{{ anchorectl_cmd }} image check {{ item | quote }} --detail --fail-based-on-results"
-      environment: "{{ anchorectl_env }}"
-      loop: "{{ anchore_images }}"
-      register: anchore_checks
-      when: anchore_policy_check | bool
-      changed_when: false
-      failed_when: false
+    # bundle mode: same local analysis, written to an analysis bundle instead
+    # of uploaded. Each runtime user gets its own directory, because the work
+    # dir belongs to root and rootless users can't write to it.
+    - name: "Create the bundle directory | {{ anchore_label }}"
+      ansible.builtin.file:
+        path: "{{ anchore_bundle_host_dir }}/{{ anchore_runtime_user }}"
+        state: directory
+        owner: "{{ anchore_runtime_user }}"
+        mode: "0700"
+      become: true
+      become_user: root
+      when: anchore_analysis_mode == 'bundle'
 
-    - name: "Policy results | {{ anchore_label }}"
-      ansible.builtin.debug:
-        msg: "{{ item.stdout_lines }}"
-      loop: "{{ anchore_checks.results | default([]) | selectattr('stdout_lines', 'defined') | list }}"
+    - name: "Plan image bundles | {{ anchore_label }}"
+      ansible.builtin.set_fact:
+        anchore_pass_bundles: >-
+          {{ (anchore_pass_bundles if ansible_loop.index > 1 else []) + [{
+               'source': item,
+               'file': anchore_bundle_file,
+               'host_path': anchore_bundle_host_dir ~ '/' ~ anchore_runtime_user ~ '/' ~ anchore_bundle_file,
+               'asset': anchore_asset,
+               'type': 'container',
+               'annotations': 'host=' ~ inventory_hostname ~ ',runtime=' ~ anchore_runtime ~ ',runtime_user=' ~ anchore_runtime_user}] }}
+      vars:
+        anchore_asset: "{{ anchore_runtime ~ ':' ~ anchore_runtime_user ~ ':' ~ item }}"
+      loop: "{{ anchore_images }}"
       loop_control:
-        label: "{{ item.item }}"
-      when: anchore_policy_check | bool
+        extended: true
+      when: anchore_analysis_mode == 'bundle'
+
+    # No password in the environment: generating a bundle needs no credentials.
+    - name: "Generate image analysis bundles | {{ anchore_label }}"
+      ansible.builtin.command: >-
+        {{ anchorectl_cmd }} generate analysis-bundle image {{ item.source | quote }}
+        --from {{ anchore_runtime }}
+        -f {{ item.host_path | quote }}
+        --overwrite
+      environment: "{{ anchore_runtime_env }}"
+      loop: "{{ anchore_pass_bundles if anchore_images | length > 0 else [] }}"
+      loop_control:
+        label: "{{ item.source }}"
+      when: anchore_analysis_mode == 'bundle'
+      changed_when: true
+
+    - name: "Record image bundles for the manifest | {{ anchore_label }}"
+      ansible.builtin.set_fact:
+        anchore_bundle_entries: >-
+          {{ (anchore_bundle_entries | default([]))
+             + (anchore_pass_bundles if anchore_images | length > 0 else []) }}
+      when: anchore_analysis_mode == 'bundle'
 
     - name: "Record results | {{ anchore_label }}"
       ansible.builtin.set_fact:
         anchore_analyzed_images: >-
           {{ anchore_analyzed_images + (anchore_images
              | map('regex_replace', '^', anchore_runtime ~ '(' ~ anchore_runtime_user ~ '): ') | list) }}
-        anchore_policy_failures: >-
-          {{ anchore_policy_failures + (anchore_checks.results | default([])
-             | selectattr('rc', 'defined') | selectattr('rc', '!=', 0) | map(attribute='item') | list) }}

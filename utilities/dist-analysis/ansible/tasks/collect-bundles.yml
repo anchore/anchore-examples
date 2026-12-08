@@ -1,0 +1,65 @@
+# ---------------------------------------------------------------------------
+# Part of the Anchore Examples Repository.
+# Licensed under the Apache License, Version 2.0 (the "License").
+#
+# THIS SCRIPT IS UNMAINTAINED AND PROVIDED "AS IS", WITHOUT WARRANTIES OR
+# CONDITIONS OF ANY KIND. USE AT YOUR OWN RISK.
+# ---------------------------------------------------------------------------
+# bundle mode: writes manifest.json next to the host's analysis bundles and
+# copies the bundles and manifest to the controller at
+#   <anchore_bundle_dir>/<anchore_run_version>/<inventory_hostname>/
+# upload-bundles.yml reads the manifest to upload each bundle with the same
+# asset name, type and annotations that direct mode would have used.
+#
+# Manifest format (a JSON list):
+#   [{"source": "<scanned path or image>", "file": "<name>.tar", "host_path": "<where it was on the host>",
+#     "asset": "<asset name>", "type": "filesystem" | "container",
+#     "annotations": "key=value,..."}]
+
+- name: Collect bundles
+  when: anchore_bundle_entries | default([]) | length > 0
+  block:
+    - name: Write the bundle manifest on the host
+      ansible.builtin.copy:
+        content: "{{ anchore_bundle_entries | to_nice_json }}\n"
+        dest: "{{ anchore_bundle_host_dir }}/manifest.json"
+        mode: "0644"
+
+    # With become, fetch reads the whole file into memory (base64 via slurp).
+    # Bundles can be large, so hand them to the SSH login user and fetch
+    # without become, which streams the file instead.
+    - name: Look up the SSH login user
+      ansible.builtin.command: id -un
+      become: false
+      register: anchore_login_user
+      changed_when: false
+
+    - name: Give the login user the bundle directory
+      ansible.builtin.file:
+        path: "{{ anchore_bundle_host_dir }}"
+        state: directory
+        owner: "{{ anchore_login_user.stdout }}"
+        recurse: true
+
+    - name: Fetch the analysis bundles to the controller
+      ansible.builtin.fetch:
+        src: "{{ item.host_path }}"
+        dest: "{{ anchore_bundle_controller_dir }}/{{ item.file }}"
+        flat: true
+      become: false
+      loop: "{{ anchore_bundle_entries }}"
+      loop_control:
+        label: "{{ item.asset }}"
+
+    # Fetched last: a manifest on the controller means its bundles arrived.
+    - name: Fetch the manifest to the controller
+      ansible.builtin.fetch:
+        src: "{{ anchore_bundle_host_dir }}/manifest.json"
+        dest: "{{ anchore_bundle_controller_dir }}/manifest.json"
+        flat: true
+      become: false
+
+- name: Note that there was nothing to collect
+  ansible.builtin.debug:
+    msg: "No analysis bundles were generated on {{ inventory_hostname }}."
+  when: anchore_bundle_entries | default([]) | length == 0

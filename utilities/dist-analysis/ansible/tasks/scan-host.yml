@@ -6,8 +6,11 @@
 # CONDITIONS OF ANY KIND. USE AT YOUR OWN RISK.
 # ---------------------------------------------------------------------------
 # Analyzes each path in anchore_host_scan_paths on the host with anchorectl
-# (Syft runs locally) and uploads the SBOM as a 'filesystem' asset on the
-# host's App Version. Anchore Enterprise then matches vulnerabilities.
+# (Syft runs locally).
+#   direct: uploads the SBOM as a 'filesystem' asset on the host's App
+#           Version. Anchore Enterprise then matches vulnerabilities.
+#   bundle: writes an analysis bundle per path into the host bundle dir and
+#           records it for the manifest (see collect-bundles.yml).
 
 - name: Analyze host filesystem paths
   ansible.builtin.command: >-
@@ -20,4 +23,41 @@
   environment: "{{ anchorectl_env }}"
   loop: "{{ anchore_host_scan_paths }}"
   register: anchore_fs_results
+  when: anchore_analysis_mode == 'direct'
   changed_when: true
+
+# bundle mode: work out each bundle's name and manifest entry once, then
+# generate from that list, so the manifest always points at the real file.
+- name: Plan host filesystem bundles
+  ansible.builtin.set_fact:
+    anchore_pass_bundles: >-
+      {{ (anchore_pass_bundles if ansible_loop.index > 1 else []) + [{
+           'source': item,
+           'file': anchore_bundle_file,
+           'host_path': anchore_bundle_host_dir ~ '/' ~ anchore_bundle_file,
+           'asset': anchore_asset,
+           'type': 'filesystem',
+           'annotations': 'host=' ~ inventory_hostname ~ ',path=' ~ item}] }}
+  vars:
+    anchore_asset: "{{ inventory_hostname ~ ':' ~ item }}"
+  loop: "{{ anchore_host_scan_paths }}"
+  loop_control:
+    extended: true
+  when: anchore_analysis_mode == 'bundle'
+
+# No environment: here on purpose. Generating a bundle needs no credentials.
+- name: Generate host filesystem analysis bundles
+  ansible.builtin.command: >-
+    {{ anchorectl_cmd }} generate analysis-bundle filesystem {{ item.source | quote }}
+    -f {{ item.host_path | quote }}
+    --overwrite
+  loop: "{{ anchore_pass_bundles | default([]) }}"
+  loop_control:
+    label: "{{ item.source }}"
+  when: anchore_analysis_mode == 'bundle'
+  changed_when: true
+
+- name: Record host filesystem bundles for the manifest
+  ansible.builtin.set_fact:
+    anchore_bundle_entries: "{{ (anchore_bundle_entries | default([])) + (anchore_pass_bundles | default([])) }}"
+  when: anchore_analysis_mode == 'bundle'

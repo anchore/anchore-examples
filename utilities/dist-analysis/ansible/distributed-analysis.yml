@@ -15,9 +15,17 @@
 #   3. Makes sure an App exists for the host and adds a Version for this run.
 #   4. Analyzes the host filesystem locally and uploads it as an asset.
 #   5. Finds running Docker / Podman containers, analyzes their images locally
-#      ('image add --from docker|podman') and optionally attaches them to the
-#      App Version and runs a policy check.
-#   6. Removes the work directory.
+#      and adds each one as a 'container' asset on the App Version.
+#   6. Reports the App Version's policy status.
+#   7. Removes the work directory.
+#
+# With anchore_analysis_mode=bundle, steps 2-6 change: nothing is sent to
+# Anchore (no system status, App/Version or policy, and no password on the
+# targets). Each filesystem path and running image is written to an analysis
+# bundle with 'anchorectl generate analysis-bundle', and the bundles plus a
+# manifest.json are fetched to <anchore_bundle_dir>/<version>/<host>/ on the
+# controller. Upload them later with upload-bundles.yml. Exactly one mode per
+# run: every host must use the same anchore_analysis_mode.
 #
 # Prerequisites: Ansible >= 2.14 on the controller, SSH + sudo on the targets,
 # Anchore Enterprise with App support (anchorectl v6), and ANCHORECTL_URL /
@@ -27,6 +35,7 @@
 #   ansible-playbook distributed-analysis.yml
 #   ansible-playbook distributed-analysis.yml -l podman_hosts --tags containers
 #   ansible-playbook distributed-analysis.yml -e anchorectl_install_method=pull
+#   ansible-playbook distributed-analysis.yml -e anchore_analysis_mode=bundle
 
 - name: Anchore distributed analysis
   hosts: all
@@ -37,11 +46,39 @@
     anchorectl_bin: "{{ anchore_work_dir }}/anchorectl"
     anchorectl_config: "{{ anchore_work_dir }}/anchorectl.yaml"
     anchorectl_cmd: "{{ anchorectl_bin }} -c {{ anchorectl_config }}"
+    # bundle mode: where bundles are written on the host before being fetched.
+    anchore_bundle_host_dir: "{{ anchore_work_dir }}/bundles"
+    # bundle mode: where this host's bundles land on the controller.
+    anchore_bundle_controller_dir: "{{ anchore_bundle_dir }}/{{ anchore_run_version }}/{{ inventory_hostname }}"
+    # bundle mode: file name for the bundle of asset 'anchore_asset' (set by
+    # the task). Readable part + a short hash, so names that only differ in
+    # '/' vs '_' can't overwrite each other.
+    anchore_bundle_file: >-
+      {{ anchore_asset | regex_replace('[^A-Za-z0-9._-]', '_') | truncate(180, true, '', 0)
+         ~ '-' ~ (anchore_asset | hash('sha1'))[:10] ~ '.tar' }}
     # The password only ever reaches anchorectl through the environment.
     anchorectl_env:
       ANCHORECTL_PASSWORD: "{{ anchore_password }}"
 
   pre_tasks:
+    # Exactly one mode per run: every host must be 'direct', or every host
+    # must be 'bundle'. Anything else stops the whole run before any work.
+    - name: Check anchore_analysis_mode
+      ansible.builtin.assert:
+        that:
+          - anchore_modes | unique | length == 1
+          - anchore_modes | first in ['direct', 'bundle']
+        fail_msg: >-
+          anchore_analysis_mode must be either 'direct' or 'bundle', and the same
+          on every host in the run. Got:
+          {{ ansible_play_hosts | zip(anchore_modes) | map('join', '=') | join(', ') }}
+        quiet: true
+      vars:
+        anchore_modes: "{{ ansible_play_hosts | map('extract', hostvars, 'anchore_analysis_mode') | map('string') | list }}"
+      run_once: true  # noqa: run-once[task]
+      any_errors_fatal: true
+      tags: [always]
+
     - name: Check that the Anchore connection details are set
       ansible.builtin.assert:
         that:
@@ -52,6 +89,8 @@
           Set ANCHORECTL_URL, ANCHORECTL_USERNAME and ANCHORECTL_PASSWORD on the
           controller, or set anchore_url / anchore_username / anchore_password.
         quiet: true
+      # bundle mode never talks to Anchore from the targets.
+      when: anchore_analysis_mode == 'direct'
       run_once: true  # noqa: run-once[task]
       tags: [always]
 
@@ -80,11 +119,37 @@
         - name: Check connectivity to Anchore Enterprise
           ansible.builtin.command: "{{ anchorectl_cmd }} system status"
           environment: "{{ anchorectl_env }}"
+          when: anchore_analysis_mode == 'direct'
           changed_when: false
           tags: [install, host, containers]
 
+        - name: Prepare the bundle directory
+          when: anchore_analysis_mode == 'bundle'
+          tags: [host, containers]
+          block:
+            - name: Create the bundle directory on the host
+              ansible.builtin.file:
+                path: "{{ anchore_bundle_host_dir }}"
+                state: directory
+                mode: "0755"
+
+            - name: Reset the bundle list
+              ansible.builtin.set_fact:
+                anchore_bundle_entries: []
+
+            # A reused run label must not leave an old manifest behind for
+            # upload-bundles.yml to pick up. Only the index is removed; it's
+            # rewritten at the end of this run. Bundles are never deleted.
+            - name: Remove a previous manifest for this host and run label
+              ansible.builtin.file:
+                path: "{{ anchore_bundle_controller_dir }}/manifest.json"
+                state: absent
+              delegate_to: localhost
+              become: false
+
         - name: Create the App and Version for this host
           ansible.builtin.import_tasks: tasks/app-version.yml
+          when: anchore_analysis_mode == 'direct'
           tags: [host, containers]
 
         - name: Analyze the host filesystem
@@ -97,22 +162,47 @@
           when: anchore_scan_containers | bool
           tags: [containers]
 
+        - name: Copy the analysis bundles to the controller
+          ansible.builtin.import_tasks: tasks/collect-bundles.yml
+          when: anchore_analysis_mode == 'bundle'
+          tags: [host, containers]
+
+        # Policy is evaluated for the App Version as a whole (filesystem and
+        # container assets). Exit code 1 = the evaluation result is 'fail'.
+        - name: Get the App Version policy status
+          ansible.builtin.command: >-
+            {{ anchorectl_cmd }} app version policy status get {{ anchore_run_version | quote }}
+            --app {{ anchore_app_name | quote }} --fail-based-on-results
+          environment: "{{ anchorectl_env }}"
+          register: anchore_policy
+          when:
+            - anchore_analysis_mode == 'direct'
+            - anchore_policy_check | bool
+          changed_when: false
+          failed_when: false
+          tags: [host, containers]
+
         - name: Summary
           ansible.builtin.debug:
             msg:
+              - "Mode: {{ anchore_analysis_mode }}"
               - "App: {{ anchore_app_name }}  Version: {{ anchore_run_version }}"
               - "Filesystem assets: {{ anchore_host_scan_paths if (anchore_scan_host | bool) else 'skipped' }}"
-              - "Images analyzed: {{ anchore_analyzed_images | default([]) }}"
-              - "Images failing policy: {{ anchore_policy_failures | default([]) }}"
+              - "Container assets: {{ anchore_analyzed_images | default([]) }}"
+              - >-
+                {{ 'Policy status: ' ~ (anchore_policy.stdout_lines | default(['not checked']))
+                   if anchore_analysis_mode == 'direct' else
+                   'Bundles: ' ~ anchore_bundle_controller_dir
+                   ~ ' (upload with: ansible-playbook upload-bundles.yml -e anchore_bundle_run=' ~ anchore_run_version ~ ')' }}
           tags: [host, containers]
 
-        - name: Fail if any image failed policy and anchore_fail_on_policy is set
+        - name: Fail if the App Version failed policy and anchore_fail_on_policy is set
           ansible.builtin.fail:
-            msg: "Policy check failed for: {{ anchore_policy_failures | join(', ') }}"
+            msg: "Policy evaluation failed for {{ anchore_app_name }} / {{ anchore_run_version }}"
           when:
             - anchore_fail_on_policy | bool
-            - anchore_policy_failures | default([]) | length > 0
-          tags: [containers]
+            - anchore_policy.rc | default(0) != 0
+          tags: [host, containers]
 
       always:
         - name: Remove the work directory

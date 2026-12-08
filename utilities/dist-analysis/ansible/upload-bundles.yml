@@ -1,0 +1,164 @@
+# ---------------------------------------------------------------------------
+# Part of the Anchore Examples Repository.
+# Licensed under the Apache License, Version 2.0 (the "License").
+#
+# THIS SCRIPT IS UNMAINTAINED AND PROVIDED "AS IS", WITHOUT WARRANTIES OR
+# CONDITIONS OF ANY KIND. USE AT YOUR OWN RISK.
+# ---------------------------------------------------------------------------
+# Uploads analysis bundles collected by distributed-analysis.yml in
+# anchore_analysis_mode=bundle to Anchore Enterprise.
+#
+# Everything runs on the Ansible controller; the target hosts are not
+# contacted. The play still loops over the inventory so each host's own
+# settings (anchore_app_name, ...) apply. For every host that has bundles
+# under <anchore_bundle_dir>/<anchore_bundle_run>/<host>/ it:
+#   1. Makes sure the host's App exists and adds a Version named
+#      anchore_bundle_run (the label of the run that generated the bundles).
+#   2. Uploads each bundle listed in manifest.json as an asset, with the same
+#      asset name, type and annotations that direct mode would have used.
+#   3. Reports the App Version's policy status.
+# Bundles are never deleted; remove them yourself once you're done with them.
+#
+# Prerequisites: anchorectl v6 on the controller (anchorectl_controller_bin),
+# and ANCHORECTL_URL / ANCHORECTL_USERNAME / ANCHORECTL_PASSWORD set on the
+# controller (or vault).
+#
+# Example usage:
+#   ansible-playbook upload-bundles.yml -e anchore_bundle_run=20261201T120000Z
+#   ansible-playbook upload-bundles.yml -e anchore_bundle_run=nightly-01 -l web_hosts
+
+- name: Upload Anchore analysis bundles
+  hosts: all
+  become: false
+  gather_facts: false
+
+  vars:
+    # Run every host's tasks on the controller.
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    # Beats an inventory 'ansible_become: true' meant for the targets.
+    ansible_become: false
+    anchorectl_config: "{{ anchore_upload_tmp.path }}/anchorectl.yaml"
+    anchorectl_cmd: "{{ anchorectl_controller_bin }} -c {{ anchorectl_config }}"
+    # The password only ever reaches anchorectl through the environment.
+    anchorectl_env:
+      ANCHORECTL_PASSWORD: "{{ anchore_password }}"
+    # The App Version is named after the run that generated the bundles.
+    anchore_run_version: "{{ anchore_bundle_run }}"
+    anchore_bundle_controller_dir: "{{ anchore_bundle_dir }}/{{ anchore_bundle_run }}/{{ inventory_hostname }}"
+
+  pre_tasks:
+    - name: Check the run label and the Anchore connection details
+      ansible.builtin.assert:
+        that:
+          - anchore_bundle_run | length > 0
+          - anchore_url | length > 0
+          - anchore_username | length > 0
+          - anchore_password | length > 0
+        fail_msg: >-
+          Set -e anchore_bundle_run=<version label> (a directory under
+          {{ anchore_bundle_dir }}), and ANCHORECTL_URL, ANCHORECTL_USERNAME
+          and ANCHORECTL_PASSWORD on the controller.
+        quiet: true
+      run_once: true  # noqa: run-once[task]
+      any_errors_fatal: true
+
+  tasks:
+    - name: Upload the bundles
+      block:
+        - name: Look for this host's manifest
+          ansible.builtin.stat:
+            path: "{{ anchore_bundle_controller_dir }}/manifest.json"
+          register: anchore_manifest
+
+        - name: Check that at least one host has bundles for this run
+          ansible.builtin.assert:
+            that: >-
+              ansible_play_hosts | map('extract', hostvars, ['anchore_manifest', 'stat', 'exists']) | select | list | length > 0
+            fail_msg: "No bundles under {{ anchore_bundle_dir }}/{{ anchore_bundle_run }}"
+            quiet: true
+          run_once: true  # noqa: run-once[task]
+          any_errors_fatal: true
+
+        - name: Skip hosts without bundles for this run
+          when: not anchore_manifest.stat.exists
+          block:
+            - name: Note the skipped host
+              ansible.builtin.debug:
+                msg: "No bundles for {{ inventory_hostname }} under {{ anchore_bundle_controller_dir }}; skipping."
+
+            - name: End this host
+              ansible.builtin.meta: end_host
+
+        - name: Create a temporary directory for the anchorectl config
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: anchorectl
+          register: anchore_upload_tmp
+          run_once: true  # noqa: run-once[task]
+
+        - name: Write anchorectl config
+          ansible.builtin.template:
+            src: anchorectl.yaml.j2
+            dest: "{{ anchorectl_config }}"
+            mode: "0600"
+          run_once: true  # noqa: run-once[task]
+
+        - name: Check connectivity to Anchore Enterprise
+          ansible.builtin.command: "{{ anchorectl_cmd }} system status"
+          environment: "{{ anchorectl_env }}"
+          changed_when: false
+          run_once: true  # noqa: run-once[task]
+
+        - name: Create the App and Version for this host
+          ansible.builtin.import_tasks: tasks/app-version.yml
+
+        - name: Upload the analysis bundles
+          ansible.builtin.command: >-
+            {{ anchorectl_cmd }} app version asset add analysis-bundle
+            {{ (anchore_bundle_controller_dir ~ '/' ~ item.file) | quote }}
+            --app {{ anchore_app_name | quote }}
+            --version {{ anchore_run_version | quote }}
+            --asset {{ item.asset | quote }}
+            --type {{ item.type | quote }}
+            --annotations {{ item.annotations | quote }}
+            --wait
+          environment: "{{ anchorectl_env }}"
+          loop: "{{ lookup('ansible.builtin.file', anchore_bundle_controller_dir ~ '/manifest.json') | from_json }}"
+          loop_control:
+            label: "{{ item.asset }}"
+          changed_when: true
+
+        # Policy is evaluated for the App Version as a whole. Exit code 1 =
+        # the evaluation result is 'fail'.
+        - name: Get the App Version policy status
+          ansible.builtin.command: >-
+            {{ anchorectl_cmd }} app version policy status get {{ anchore_run_version | quote }}
+            --app {{ anchore_app_name | quote }} --fail-based-on-results
+          environment: "{{ anchorectl_env }}"
+          register: anchore_policy
+          when: anchore_policy_check | bool
+          changed_when: false
+          failed_when: false
+
+        - name: Summary
+          ansible.builtin.debug:
+            msg:
+              - "App: {{ anchore_app_name }}  Version: {{ anchore_run_version }}"
+              - "Uploaded from: {{ anchore_bundle_controller_dir }}"
+              - "Policy status: {{ anchore_policy.stdout_lines | default(['not checked']) }}"
+
+        - name: Fail if the App Version failed policy and anchore_fail_on_policy is set
+          ansible.builtin.fail:
+            msg: "Policy evaluation failed for {{ anchore_app_name }} / {{ anchore_run_version }}"
+          when:
+            - anchore_fail_on_policy | bool
+            - anchore_policy.rc | default(0) != 0
+
+      always:
+        - name: Remove the temporary anchorectl config
+          ansible.builtin.file:
+            path: "{{ anchore_upload_tmp.path }}"
+            state: absent
+          when: anchore_upload_tmp.path is defined
+          run_once: true  # noqa: run-once[task]
