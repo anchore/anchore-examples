@@ -1,0 +1,7 @@
+# Never commit these — they hold your license, secrets, or large artifacts
+license.yaml
+.airgap-config
+.env
+.hauler-registry.pid
+hauler-store/
+bundles/
