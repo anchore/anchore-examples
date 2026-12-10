@@ -56,6 +56,14 @@
     anchore_bundle_file: >-
       {{ anchore_asset | regex_replace('[^A-Za-z0-9._-]', '_') | truncate(180, true, '', 0)
          ~ '-' ~ (anchore_asset | hash('sha1'))[:10] ~ '.tar' }}
+    # '--exclude' flags for scan path 'anchore_scan_path' (set by the task).
+    # anchorectl wants them relative to the scan root, so with the root '/'
+    # the exclude '/mnt' becomes './mnt'. Excludes outside the root are dropped.
+    anchore_exclude_flags: >-
+      {% set root = anchore_scan_path | regex_replace('/+$', '') %}
+      {% for e in anchore_host_scan_excludes | map('regex_replace', '/+$', '') %}
+      {% if e.startswith(root ~ '/') %}--exclude {{ ('./' ~ e[root | length + 1:]) | quote }} {% endif %}
+      {% endfor %}
     # The password only ever reaches anchorectl through the environment.
     anchorectl_env:
       ANCHORECTL_PASSWORD: "{{ anchore_password }}"
@@ -77,6 +85,20 @@
         anchore_modes: "{{ ansible_play_hosts | map('extract', hostvars, 'anchore_analysis_mode') | map('string') | list }}"
       run_once: true  # noqa: run-once[task]
       any_errors_fatal: true
+      tags: [always]
+
+    - name: Check anchore_host_scan_excludes
+      ansible.builtin.assert:
+        that:
+          - anchore_bad_excludes | length == 0
+        fail_msg: >-
+          anchore_host_scan_excludes must hold absolute paths (starting with '/')
+          without commas (anchorectl splits --exclude on ','). Got: {{ anchore_bad_excludes }}
+        quiet: true
+      vars:
+        anchore_bad_excludes: >-
+          {{ (anchore_host_scan_excludes | map('string') | reject('match', '/') | list)
+             + (anchore_host_scan_excludes | map('string') | select('search', ',') | list) }}
       tags: [always]
 
     - name: Check that the Anchore connection details are set
@@ -188,6 +210,7 @@
               - "Mode: {{ anchore_analysis_mode }}"
               - "App: {{ anchore_app_name }}  Version: {{ anchore_run_version }}"
               - "Filesystem assets: {{ anchore_host_scan_paths if (anchore_scan_host | bool) else 'skipped' }}"
+              - "Excluded paths: {{ anchore_host_scan_excludes if (anchore_scan_host | bool) and anchore_host_scan_excludes else 'none' }}"
               - "Container assets: {{ anchore_analyzed_images | default([]) }}"
               - >-
                 {{ 'Policy status: ' ~ (anchore_policy.stdout_lines | default(['not checked']))

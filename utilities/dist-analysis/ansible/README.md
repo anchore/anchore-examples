@@ -228,6 +228,7 @@ All in `group_vars/all.yml`. Override them per host or group in the inventory, o
 | `anchore_app_contact_name` / `anchore_app_description` | | Used when the App is created |
 | `anchore_scan_host` | `true` | Analyze the host filesystem |
 | `anchore_host_scan_paths` | `['/home', '/etc']` | Each path becomes a `filesystem` asset |
+| `anchore_host_scan_excludes` | `[]` | Absolute paths that host scans skip, for example `[/mnt]` (needs anchorectl 6.3.4+) |
 | `anchore_scan_containers` | `true` | Analyze running containers |
 | `anchore_container_runtimes` | `[docker, podman]` | Runtimes to look at. Missing CLIs are skipped |
 | `anchore_podman_users` | `[]` | Users whose rootless Podman containers are also scanned |
@@ -239,7 +240,16 @@ All in `group_vars/all.yml`. Override them per host or group in the inventory, o
 
 ### Scanning `/`
 
-`anchorectl app version asset add filesystem` has no exclude option, so scanning `/` walks everything on the host. That includes container storage (`/var/lib/docker`, `/var/lib/containers`, `~/.local/share/containers`). Packages inside images then also appear in the host's filesystem asset, and a large disk takes a while. If you'd rather keep host and container results apart, list the paths that matter instead, for example:
+By default, scanning `/` walks everything on the host. That includes network mounts (`/mnt`, `/media`) and container storage (`/var/lib/docker`, `/var/lib/containers`, `~/.local/share/containers`). Packages inside images then also appear in the host's filesystem asset, and a large disk or a slow share takes a while. Skip those with `anchore_host_scan_excludes` (anchorectl 6.3.4+):
+
+```yaml
+anchore_host_scan_paths: [/]
+anchore_host_scan_excludes: [/mnt, /media, /var/lib/docker, /var/lib/containers]
+```
+
+Excludes are absolute paths, without commas. Each one applies to every scan path it falls under, and is passed to anchorectl as the glob `--exclude ./<path relative to the scan root>`, so `*`, `?` and `[...]` act as wildcards. Rootless Podman storage lives in each user's home, so add for example `/home/alice/.local/share/containers` too.
+
+Or list only the paths that matter instead:
 
 ```yaml
 anchore_host_scan_paths: [/etc, /usr, /var/lib/rpm, /var/lib/dpkg, /opt]

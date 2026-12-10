@@ -6,7 +6,8 @@
 # CONDITIONS OF ANY KIND. USE AT YOUR OWN RISK.
 # ---------------------------------------------------------------------------
 # Analyzes each path in anchore_host_scan_paths on the host with anchorectl
-# (Syft runs locally).
+# (Syft runs locally). Paths in anchore_host_scan_excludes that fall under a
+# scan path are skipped (see anchore_exclude_flags in the playbook).
 #   direct: uploads the SBOM as a 'filesystem' asset on the host's App
 #           Version. Anchore Enterprise then matches vulnerabilities.
 #   bundle: writes an analysis bundle per path into the host bundle dir and
@@ -20,7 +21,10 @@
     --asset {{ (inventory_hostname ~ ':' ~ item) | quote }}
     --annotations {{ ('host=' ~ inventory_hostname ~ ',path=' ~ item) | quote }}
     --wait
+    {{ anchore_exclude_flags }}
   environment: "{{ anchorectl_env }}"
+  vars:
+    anchore_scan_path: "{{ item }}"
   loop: "{{ anchore_host_scan_paths }}"
   register: anchore_fs_results
   when: anchore_analysis_mode == 'direct'
@@ -51,6 +55,9 @@
     {{ anchorectl_cmd }} generate analysis-bundle filesystem {{ item.source | quote }}
     -f {{ item.host_path | quote }}
     --overwrite
+    {{ anchore_exclude_flags }}
+  vars:
+    anchore_scan_path: "{{ item.source }}"
   loop: "{{ anchore_pass_bundles | default([]) }}"
   loop_control:
     label: "{{ item.source }}"

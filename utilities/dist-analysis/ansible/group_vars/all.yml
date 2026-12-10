@@ -113,10 +113,17 @@ anchore_app_description: "Host {{ inventory_hostname }} (distributed analysis vi
 anchore_scan_host: true
 # Each path becomes a 'filesystem' asset on the App Version. Scanning '/'
 # also walks container storage (/var/lib/docker, /var/lib/containers), so
-# list narrower paths if that matters to you (see README).
+# list narrower paths or use anchore_host_scan_excludes below (see README).
 anchore_host_scan_paths:
   - /home
   - /etc
+# Absolute paths to skip, for example network mounts or container storage:
+#   anchore_host_scan_excludes: [/mnt, /media, /var/lib/docker, /var/lib/containers]
+# Each one applies to every scan path it falls under (scanning '/' with
+# '/mnt' skips /mnt). Entries outside a scan path are ignored for it.
+# Entries are globs (*, ? and [...] work); commas aren't allowed.
+# Needs anchorectl 6.3.4 or later.
+anchore_host_scan_excludes: []
 
 # ---------------------------------------------------------------------------
 # Container analysis
