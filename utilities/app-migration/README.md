@@ -1,8 +1,12 @@
 # app-migration
 
-`app_migration.py` migrates legacy Anchore Enterprise application groups from the
-old `/v2/applications` API to the new `/v2/apps` API. Once you've checked that
-the migration worked, it can also delete the legacy records.
+`app_migration.py` is for upgrading from **Anchore Enterprise 5.x to 6.x**. It
+migrates the 5.x application groups from the legacy `/v2/applications` API to the
+`/v2/apps` API that 6.x introduced. Once you've checked that the migration worked,
+it can also delete the legacy records.
+
+Run it **after** upgrading the deployment to 6.x. The 5.x applications carry over
+on the legacy API, and this script recreates them on `/v2/apps`.
 
 For each legacy application it:
 
@@ -23,7 +27,7 @@ The script is **idempotent**, so it's safe to run again. Apps, versions and asse
   pip install requests rich
   ```
 
-- An Anchore Enterprise deployment that has both the legacy `/v2/applications` API and the new `/v2/apps` API
+- An Anchore Enterprise deployment that has been upgraded from 5.x to 6.x, so it still holds the 5.x applications on the legacy `/v2/applications` API and also serves the new `/v2/apps` API
 - An admin user. You need one for `--account all`, which lists every account through `/v2/accounts`.
 - An **active policy** in each account being migrated. Asset jobs won't attach without one, so accounts that have no active policy are skipped and logged as an error.
 
