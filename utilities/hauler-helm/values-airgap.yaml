@@ -1,0 +1,75 @@
+# ---------------------------------------------------------------------------
+# Part of the Anchore Examples Repository.
+# Licensed under the Apache License, Version 2.0 (the "License").
+#
+# THIS FILE IS UNMAINTAINED AND PROVIDED "AS IS", WITHOUT WARRANTIES OR
+# CONDITIONS OF ANY KIND. USE AT YOUR OWN RISK.
+# ---------------------------------------------------------------------------
+# values-airgap.yaml: your site overrides for the anchore/enterprise chart.
+#
+# Written against chart 4.7.0 (Anchore Enterprise v6.4.0). Chart value keys can
+# be renamed or moved between chart releases. When you bump CHART_VERSION in
+# versions.env, diff the chart defaults that --prep saves to
+# bundles/enterprise-<version>-default-values.yaml and fix this file to match.
+#
+# This file holds NO secrets and NO registry address. On the high side,
+# airgap.sh --deploy writes values-generated.yaml (mode 600) with:
+#   global.imageRegistryHost, ui-redis.image.registry   (your mirror registry)
+#   postgresql.*, anchoreConfig.default_admin_password,
+#   ui-redis.auth.password                               (from .airgap-config)
+# and runs: helm upgrade --install -f values-airgap.yaml -f values-generated.yaml
+#
+# The low side renders the chart with this file too (plus values-discovery.yaml)
+# to work out which images to bundle. Anything you turn on here that needs an
+# extra image (initContainers, prometheus, ...) is therefore bundled
+# automatically. Edit this file BEFORE running --prep.
+# ---------------------------------------------------------------------------
+
+# The license secret is created by airgap.sh --deploy from license.yaml.
+# [chart-version-specific]
+licenseSecretName: anchore-enterprise-license
+useExistingLicenseSecret: true
+
+# Pull secret for your mirror registry. airgap.sh --deploy creates it when you
+# provide registry credentials; if your nodes pull anonymously the missing
+# secret is ignored by the kubelet. Keep in sync with PULL_SECRET_NAME.
+# [chart-version-specific]
+imagePullSecretName: anchore-enterprise-pullcreds
+useExistingPullCredSecret: true
+
+anchoreConfig:
+  # The air-gapped side can't reach Anchore's feed service. Feeds are imported
+  # with "anchorectl airgap feed" instead (see README, Step 4).
+  # [chart-version-specific]
+  data_syncer:
+    auto_sync_enabled: false
+
+  # At-rest database encryption (6.3+). Off unless you configure a key; see
+  # anchoreConfig.database.encryption in the chart defaults. BACK THE KEY UP:
+  # if it is lost, encrypted data is unrecoverable.
+
+ui-redis:
+  # The bundled Bitnami Redis subchart takes its image from these values, not
+  # from global.imageRegistryHost. Hauler stores Docker Hub "official" images
+  # under "library/", so the repository must say library/redis for the mirror
+  # path to match. The registry itself is set in values-generated.yaml.
+  # [chart-version-specific]
+  image:
+    repository: library/redis
+
+# PostgreSQL is NOT part of this chart. Point it at your own PostgreSQL 13+
+# server with the pg_cron extension available (see README, Prerequisites).
+# Host, port, user, password and database are written into
+# values-generated.yaml from .airgap-config; uncomment to set extra options.
+# anchoreConfig:
+#   database:
+#     ssl: true
+#     sslMode: verify-full
+#     sslRootCertFileName: db-ca.crt   # in certStoreSecretName
+
+# Expose the UI / API however your cluster does it (Ingress, LoadBalancer, ...).
+# ingress:
+#   enabled: true
+#   ingressClassName: nginx
+#   uiHosts: [anchore.example.internal]
+#   apiHosts: [anchore-api.example.internal]

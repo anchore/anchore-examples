@@ -4,6 +4,8 @@ This example shows how to move an [Anchore Enterprise](https://docs.anchore.com/
 
 Hauler packs container images and files into one portable archive. On the disconnected side it serves those images from a local OCI registry, so Docker Compose can pull from it without any internet access. You don't need Kubernetes, Harbor, or a separately managed registry.
 
+Deploying to Kubernetes with Helm instead? See [`../hauler-helm`](../hauler-helm/).
+
 > [!IMPORTANT]
 > Like everything in this repository, this example is **unmaintained and provided "AS IS"**. It isn't an officially supported Anchore deployment method. Review and test it in a non-production environment first.
 

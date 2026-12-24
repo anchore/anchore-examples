@@ -1,0 +1,11 @@
+# Never commit these: they hold your license, secrets, or large artifacts
+license.yaml
+.airgap-config
+values-generated.yaml
+.hauler-registry.pid
+.hauler-registry.log
+hauler-store/
+hauler-registry/
+bundles/
+*.pem
+*.key

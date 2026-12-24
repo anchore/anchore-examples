@@ -1,0 +1,24 @@
+# ---------------------------------------------------------------------------
+# Part of the Anchore Examples Repository.
+# Licensed under the Apache License, Version 2.0 (the "License").
+#
+# THIS FILE IS UNMAINTAINED AND PROVIDED "AS IS", WITHOUT WARRANTIES OR
+# CONDITIONS OF ANY KIND. USE AT YOUR OWN RISK.
+# ---------------------------------------------------------------------------
+# values-discovery.yaml: used ONLY on the low side by
+#   hauler store add chart ... --add-images --values values-discovery.yaml
+#
+# Hauler finds the images to bundle by rendering the chart. The Anchore chart
+# refuses to render without a database endpoint, so these dummy values let it
+# render. Nothing here is deployed and no connection is ever attempted.
+#
+# If you turn on optional components in values-airgap.yaml that pull extra
+# images (for example prometheus.chartEnabled), turn them on here too so their
+# images are bundled.
+# ---------------------------------------------------------------------------
+postgresql:
+  externalEndpoint: discovery.invalid
+  auth:
+    username: discovery
+    password: discovery
+    database: discovery
